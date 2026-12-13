@@ -1,43 +1,59 @@
-const CACHE_NAME = 'smart-notebook-v20261212';
-const ASSETS = [
-  './',
-  './index.html',
-  './manifest.json',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/apple-touch-icon.png'
-];
+/* عامل الخدمة: يخزّن واجهة التطبيق ليعمل دون اتصال، ولا يتدخل إلا في ملفاته هو. بيانات المستخدم لا تمرّ عبره. */
+const CACHE = 'notebook-pwa-v1';
+const SCOPE = self.registration.scope;               // مثال: https://name.github.io/repo/
+const FILES = ['index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
+               'icon-maskable-512.png', 'apple-touch-icon.png'];
+const OWN = new Set(['', ...FILES].map(f => new URL(f, SCOPE).href));
+const INDEX = new URL('index.html', SCOPE).href;
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)).catch(() => {})
+self.addEventListener('install', e => {
+  e.waitUntil(
+    caches.open(CACHE)
+      .then(c => Promise.all([INDEX, ...FILES.map(f => new URL(f, SCOPE).href)].map(u => c.add(u).catch(() => {}))))
+      .then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+self.addEventListener('activate', e => {
+  e.waitUntil(
+    caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
-self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
-  event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {});
+self.addEventListener('fetch', e => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  const clean = url.origin + url.pathname;
+
+  // الصفحة الرئيسية لهذا التطبيق فقط: الشبكة أولاً ثم النسخة المخزّنة
+  if (req.mode === 'navigate') {
+    if (!OWN.has(clean)) return;
+    e.respondWith(
+      fetch(req).then(res => {
+        const copy = res.clone();
+        caches.open(CACHE).then(c => c.put(INDEX, copy));
+        return res;
+      }).catch(() => caches.match(INDEX))
+    );
+    return;
+  }
+
+  // ملفات هذا التطبيق والخطوط: المخزّن أولاً مع تحديث في الخلفية
+  const fonts = url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
+  if (OWN.has(clean) || fonts) {
+    e.respondWith(
+      caches.match(req).then(cached => {
+        const net = fetch(req).then(res => {
+          if (res && (res.ok || res.type === 'opaque')) {
+            const copy = res.clone();
+            caches.open(CACHE).then(c => c.put(req, copy));
           }
-          return response;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
-  );
+          return res;
+        }).catch(() => cached);
+        return cached || net;
+      })
+    );
+  }
 });
